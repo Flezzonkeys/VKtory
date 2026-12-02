@@ -153,6 +153,7 @@ fn null_bindings(index: u32, mask: u16, mut f: impl FnMut(u32, u32)) {
 /// The located part of a buffer view (`write_buffer` after its stride table, address-0 and
 /// alignment checks).
 #[derive(Clone, Copy)]
+#[cfg_attr(test, derive(Debug, PartialEq))]
 pub(crate) struct BufJob {
     pub index: u32,
     /// 0 SRV, 1 UAV (ignored for a CBV).
@@ -174,7 +175,7 @@ pub(crate) struct BufJob {
 impl BufJob {
     /// Bindings in `dbuf0` this buffer job can make non-null.
     #[inline]
-    fn write_mask(&self) -> u16 {
+    pub(crate) fn write_mask(&self) -> u16 {
         let mut m = if self.cbv {
             (1 << 6) | (1 << 7)
         } else if self.kind == 0 {
@@ -196,6 +197,7 @@ impl BufJob {
 }
 
 #[derive(Clone, Copy)]
+#[cfg_attr(test, derive(Debug, PartialEq))]
 pub(crate) enum Job {
     /// Bytes at an offset of buffer `sel` (0 resources, 1 samplers, 2 stride table).
     Bytes { sel: u8, len: u8, off: u64, data: [u8; crate::DESC_MAX] },
@@ -501,12 +503,40 @@ pub(crate) struct Aside {
 }
 
 impl Aside {
+    /// The dirty-binding marks by slot, while jobs are collected and the helper runs (None: not now).
+    pub(crate) fn marks(&mut self) -> Option<&mut [u16]> {
+        if !self.collecting || self.helper.is_none() {
+            return None;
+        }
+        if self.dirty.bits.is_empty() {
+            self.dirty.bits.resize(crate::RAW_TWIN as usize, 0);
+        }
+        Some(&mut self.dirty.bits)
+    }
+
     /// `job` is collected (true) or the caller runs it now.
     fn collect(&mut self, job: Job) -> bool {
         if self.collecting {
             self.jobs.push(job);
         }
         self.collecting
+    }
+
+    /// Collects a buffer view's job, built where it stays (false: not collecting). A job built on the stack and
+    /// copied here is read in other sizes than it was just written in, which waits until every store before it
+    /// is in the cache: the misses of the slot tables.
+    #[inline(always)]
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn collect_buf(&mut self, index: u32, kind: u32, cbv: bool, twin: bool, addr: u64, len: u64, texel: Option<(bool, u32)>, entry: Option<u32>) -> bool {
+        if !self.collecting {
+            return false;
+        }
+        let null_mask = self.dirty.get(index);
+        self.jobs.push(Job::Buf(BufJob { index, kind, cbv, twin, addr, len, texel, entry, null_mask }));
+        let Some(Job::Buf(b)) = self.jobs.last() else { unreachable!() };
+        let mask = b.write_mask();
+        self.dirty.mark(index, mask);
+        true
     }
 
     /// Takes `index`'s dirty mask and collects a fused `Job::Null` when collecting; returns `Some(mask)`
@@ -650,6 +680,14 @@ impl VulkanBackend {
             umem::loud::invariant("resource descriptor buffer written past the dirty-binding marks", || format!("+{off:#x} len {}: use queue_desc or a descriptor job", bytes.len()));
         }
         self.queue_write_raw(buf, off, bytes);
+    }
+
+    /// Asks for what a write of slot `index` touches, ahead of it.
+    #[inline]
+    pub(crate) fn slot_ahead(&self, index: u32) {
+        self.slot_flags.ahead(index);
+        self.view_addr.primary_ahead(index);
+        slotcache::prefetch(&self.aside.borrow().dirty.bits, index as usize);
     }
 
     #[inline]
@@ -820,6 +858,29 @@ impl VulkanBackend {
         }
         let round = lock(&h).sent;
         Some(Ticket(h, round))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn aside_take_jobs(&mut self) -> Vec<Job> {
+        std::mem::take(&mut self.aside.get_mut().jobs)
+    }
+
+    /// What was collected so far goes to the helper, then `jobs` of several threads, whose slots are not each
+    /// other's, as batches behind it. Each vector comes back empty.
+    pub(crate) fn aside_send_made(&self, made: &mut [Vec<Job>]) {
+        self.aside_send();
+        let mut a = self.aside.borrow_mut();
+        let (Some(h), Some(ctx)) = (a.helper.clone(), a.ctx.clone()) else { unreachable!("`Aside::marks` asked") };
+        let mem = self.tm.as_ref().map(|t| t.m.clone());
+        let mut s = lock(&h);
+        for m in made.iter_mut().filter(|m| !m.is_empty()) {
+            let jobs = std::mem::replace(m, s.spare.pop().unwrap_or_default());
+            s.queue.push_back(Batch { ctx: ctx.clone(), mem: mem.clone(), jobs });
+            s.sent += 1;
+            a.sent = true;
+        }
+        drop(s);
+        h.1.notify_all();
     }
 
     /// Waits for the helper and runs what was collected behind its batch on the renderer:

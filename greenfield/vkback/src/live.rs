@@ -29,6 +29,9 @@ use std::sync::{Arc, Mutex};
 use vicrec::event::{Entry, Event, Parsed};
 mod liststage;
 mod slots;
+mod slotshare;
+#[cfg(test)]
+mod slotbench;
 mod storestart;
 mod present;
 pub use liststage::{Decoded, Decoder};
@@ -230,6 +233,8 @@ pub struct Live {
     pub wait_stats: (u64, u64),
     /// While `<VKB_LIVE_SHOT>.trace` exists: every list call of the next frame goes to `<shot>.trace.txt`.
     trace: Option<std::fs::File>,
+    /// The threads an Execute's index slots are written on.
+    share: slotshare::Share,
     /// The texture the frame's last barrier hands to the display (layout 31): what the title
     /// presents. The Present call's own resource is not the image drawn to (live2-d).
     present_hint: Option<u64>,
@@ -354,6 +359,7 @@ impl Live {
             label_writes: HashMap::new(),
             wait_stats: (0, 0),
             trace: None,
+            share: Default::default(),
             present_hint: None,
             rdc_on: false,
             toggles: Default::default(),

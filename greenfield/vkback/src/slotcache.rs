@@ -94,6 +94,23 @@ impl<T: Copy + Default + PartialEq> Paged<T> {
         self.primary.get_mut(index as usize)
     }
 
+    /// Prefetches the value at primary slot `index`.
+    #[inline]
+    pub fn primary_ahead(&self, index: u32) {
+        prefetch(&self.primary, index as usize);
+    }
+
+    /// The direct table, for threads that each take slots of their own (`live/slotshare.rs`).
+    pub fn primary_mut(&mut self) -> &mut [T] {
+        &mut self.primary
+    }
+
+    /// The value at primary slot `index`.
+    #[inline]
+    pub fn primary_at(&self, index: u32) -> Option<&T> {
+        self.primary.get(index as usize)
+    }
+
     /// Sets the address range `[start, end)` covered by the direct 32-byte-strided table, migrating
     /// existing entries cleanly between `primary` and `pages`.
     pub fn set_primary(&mut self, start: u64, end: u64) {
@@ -211,6 +228,15 @@ impl<T: Copy + Default + PartialEq> Paged<T> {
     }
 }
 
+/// Asks the CPU for the cache line of `v[i]` (nothing past the end): a later access finds it there.
+#[inline(always)]
+pub fn prefetch<T>(v: &[T], i: usize) {
+    if i < v.len() {
+        // SAFETY: an element of `v`; a prefetch reads nothing.
+        unsafe { std::arch::x86_64::_mm_prefetch::<{ std::arch::x86_64::_MM_HINT_T0 }>(v.as_ptr().add(i).cast()) };
+    }
+}
+
 pub const FLAG_HOOK: u8 = 1 << 0;
 pub const FLAG_BUFFER: u8 = 1 << 1;
 pub const FLAG_IMAGE: u8 = 1 << 2;
@@ -225,6 +251,16 @@ pub struct SlotFlags {
 impl SlotFlags {
     pub fn new(count: u64) -> Self {
         Self { nibbles: vec![0u8; count.div_ceil(2) as usize].into_boxed_slice() }
+    }
+
+    /// The bytes, two slots each, for threads that each take slots of their own (`live/slotshare.rs`).
+    pub fn bytes_mut(&mut self) -> &mut [u8] {
+        &mut self.nibbles
+    }
+
+    #[inline]
+    pub fn ahead(&self, index: u32) {
+        prefetch(&self.nibbles, (index >> 1) as usize);
     }
 
     #[inline]

@@ -17,6 +17,8 @@ libc = "=0.2.191"
 blake3 = "1"
 # The shader databases (shaderdb.rs): SQLite compiled in (`bundled`), so the game needs no system library.
 rusqlite = { version = "0.43", features = ["bundled"] }
+# The slot threads (live/slotshare.rs): borrowed work on threads that stay, without `unsafe` here.
+rayon-core = "1.13.0"
 
 [dev-dependencies]
 # Only for the check that the t255 layout matches the translator (tests::slot_tables_match_the_translator).

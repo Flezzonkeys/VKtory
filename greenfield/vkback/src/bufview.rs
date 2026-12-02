@@ -4,18 +4,24 @@
 
 use crate::*;
 
+/// A buffer view's element: its bytes, its entry in the stride table, and whether it has a texel form.
+#[inline]
+pub(crate) fn element(format: u32, stride: u32, raw: bool) -> (u64, u32, bool) {
+    if raw {
+        (4, 1, false)
+    } else if stride != 0 && format == 0 {
+        (u64::from(stride), stride, false)
+    } else {
+        let b = fmt::dxgi(format, false).map_or(4, |f| f.1);
+        (u64::from(b), b | fmt::view_kind(format), true)
+    }
+}
+
 impl VulkanBackend {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn write_buffer_view(&mut self, index: u32, slot_addr: u64, srv: bool, base: u64, rsize: u64, format: u32, first: u64, num: u64, stride: u32, raw: bool) {
         crate::watch::bind(index, slot_addr, srv, base, rsize, first, num, stride, self.rec.cur_pipeline);
-        let (esize, entry, typed) = if raw {
-            (4u64, 1u32, false)
-        } else if stride != 0 && format == 0 {
-            (u64::from(stride), stride, false)
-        } else {
-            let b = fmt::dxgi(format, false).map_or(4, |f| f.1);
-            (u64::from(b), b | fmt::view_kind(format), true)
-        };
+        let (esize, entry, typed) = element(format, stride, raw);
         let (off, len) = (first * esize, (num * esize).min(rsize.saturating_sub(first * esize)));
         // VKB_WATCH_SHADER: the decoded view next to its description (`watch_dump`).
         if !self.slot_dbg.is_empty()
@@ -129,7 +135,11 @@ impl VulkanBackend {
             self.exact_view(index, exact::Key { addr, len, kind });
             return false;
         }
-        let job = descjob::BufJob { index, kind, cbv, twin, addr, len, texel, entry: st.map(|_| entry), null_mask: 0 };
+        let entry = st.map(|_| entry);
+        if !now && self.aside.borrow_mut().collect_buf(index, kind, cbv, twin, addr, len, texel, entry) {
+            return true;
+        }
+        let job = descjob::BufJob { index, kind, cbv, twin, addr, len, texel, entry, null_mask: 0 };
         let made = self.run_job(descjob::Job::Buf(job), now);
         if made == descjob::Located::Uncommitted {
             let c = self.tm.as_ref().is_some_and(|t| t.is_committed(addr, 1));

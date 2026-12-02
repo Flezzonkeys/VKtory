@@ -4,6 +4,9 @@
 
 use super::*;
 
+/// How many slots ahead the tables are asked for.
+pub(super) const AHEAD: usize = 12;
+
 impl Live {
     /// The slots the backend did not write as their words say leave the cache (`uncache`); those
     /// nulled by a supersede leave it too and their words are remembered (`stale_words`).
@@ -56,7 +59,13 @@ impl Live {
         let t0 = crate::tick::Tick::now();
         // Latency trace: the split of a slot read pass that made images (`imgbatch`, image-create).
         let before = (crate::lat::on() && self.be.index_slots).then(|| (self.be.prof_snap(), crate::lat::thread_usage()));
-        self.slot_reads_inner(slots, seq);
+        // The descriptor words the GPU reads at this Execute: a remap changing that page is the
+        // own-queue race the map-order counter was missing (PR #128's follow-up). One lock for all.
+        crate::maporder::check_all(slots.iter().filter(|r| r.addr & DEDUPED == 0).map(|r| r.addr), 12, crate::maporder::SLOT);
+        match self.slots_shared(slots, seq) {
+            Some(rest) => self.slot_reads_inner(&rest, seq),
+            None => self.slot_reads_inner(slots, seq),
+        }
         if let Some((snap, use0)) = before {
             let wall = t0.elapsed();
             crate::lat::split_line("imgbatch", "be:  of which placed image creation (write_view)", 20, slots.len(), &snap, &self.be.prof_snap(), wall, use0);
@@ -65,11 +74,8 @@ impl Live {
         self.be.pf(if self.be.index_slots { "live: slot_reads at Execute (index slots)" } else { "live: slot_reads in lists (resolve, cache, write_view)" }, t0);
     }
 
-    fn slot_reads_inner(&mut self, slots: &[SlotRead], seq: u64) {
+    pub(super) fn slot_reads_inner(&mut self, slots: &[SlotRead], seq: u64) {
         self.ev_counts[4] += slots.len() as u64;
-        // The descriptor words the GPU reads at this Execute: a remap changing that page is the
-        // own-queue race the map-order counter was missing (PR #128's follow-up). One lock for all.
-        crate::maporder::check_all(slots.iter().filter(|r| r.addr & DEDUPED == 0).map(|r| r.addr), 12, crate::maporder::SLOT);
         let (ps, pe) = self.be.primary_view_heap();
         self.slot_cache.set_primary(ps, pe);
         let tracing = self.trace.is_some();
@@ -81,7 +87,21 @@ impl Live {
         // remove once the answer is recorded (rule 2, probe).
         static CHECK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         let check = *CHECK.get_or_init(|| crate::envc!("VKB_DESC_REWRITE_CHECK").is_ok());
-        for r in slots {
+        // The state of a slot is spread over tables of megabytes, which the title's threads push out of the shared
+        // cache: waiting for them one after the other is most of a write. Asked for ahead, they come together:
+        // the slot's words first, and the rest for slots that will be written.
+        let ahead = |i: usize| slots.get(i).filter(|r| r.addr >= ps && r.addr < pe && r.addr & 31 == 0).map(|r| (((r.addr - ps) >> 5) as u32, r.words));
+        for (at, r) in slots.iter().enumerate() {
+            if let Some((index, _)) = ahead(at + 2 * AHEAD) {
+                self.slot_cache.primary_ahead(index);
+            }
+            if let Some((index, words)) = ahead(at + AHEAD) {
+                self.be.slot_flag_ahead(index);
+                if self.slot_cache.primary_at(index) != Some(&words) {
+                    self.be.slot_ahead(index);
+                    self.table.ahead(words);
+                }
+            }
             if check {
                 let mut now = [0u8; 12];
                 if peek_small(r.addr, &mut now) {
@@ -203,7 +223,7 @@ impl Live {
                     (None, false) => {}
                 }
             }
-            self.be.write_slot_uncounted_at(r.addr, known_index, r.words, resolved);
+            self.be.write_slot_uncounted_at(r.addr, known_index, r.words, &resolved);
             written += 1;
             self.forget_slots();
         }

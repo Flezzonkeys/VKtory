@@ -103,6 +103,12 @@ impl VulkanBackend {
         self.view_heaps.get(1..)?.iter().find(|&&(s, e)| addr >= s && addr < e).map(|&(s, _)| ((addr - s) >> 5) as u32)
     }
 
+    /// Asks for what every read of slot `index` looks at, ahead of it.
+    #[inline]
+    pub(crate) fn slot_flag_ahead(&self, index: u32) {
+        self.slot_flags.ahead(index);
+    }
+
     /// A slot read whose words are unchanged (live's cache hit): only precise sync's read set.
     #[inline]
     pub fn slot_read_at(&mut self, addr: u64) {
@@ -151,25 +157,25 @@ impl VulkanBackend {
 
     /// `Backend::write_view`: slot `v.addr` shows the view its words resolved to.
     pub(crate) fn write_slot(&mut self, v: &SlotView) {
-        self.write_slot_uncounted(v.addr, v.words, v.resolved.as_ref());
+        self.write_slot_uncounted(v.addr, v.words, &v.resolved.as_ref());
         // Counted, not timed (two clock reads per write were a measurable cost; the time is in
         // live's slot_reads).
         self.pf_count("be: write_view (descriptor writes; count only)");
     }
 
-    pub(crate) fn write_slot_uncounted(&mut self, addr: u64, words: [u32; 3], resolved: ResolvedRef<'_>) {
+    pub(crate) fn write_slot_uncounted(&mut self, addr: u64, words: [u32; 3], resolved: &ResolvedRef<'_>) {
         self.write_slot_uncounted_at(addr, None, words, resolved);
     }
 
-    pub(crate) fn write_slot_uncounted_at(&mut self, addr: u64, known_index: Option<u32>, words: [u32; 3], resolved: ResolvedRef<'_>) {
+    pub(crate) fn write_slot_uncounted_at(&mut self, addr: u64, known_index: Option<u32>, words: [u32; 3], resolved: &ResolvedRef<'_>) {
         if crate::tlcap::on() {
-            crate::tlcap::write_start(addr, &resolved);
+            crate::tlcap::write_start(addr, resolved);
         }
         if self.precise && !self.direct && self.epoch_reads.contains(&addr) {
             self.conflict = true;
         }
         let mut body = || -> Exit {
-        let ResolvedRef::View(view) = resolved else {
+        let &ResolvedRef::View(view) = resolved else {
             self.note("slot is not a view", || format!("{addr:#x} {words:x?}"));
             // As D3D12: a slot that names no view (any more) reads as null, not as the view it
             // held before.

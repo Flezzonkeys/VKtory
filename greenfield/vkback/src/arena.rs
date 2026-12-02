@@ -147,6 +147,11 @@ impl Arena {
         true
     }
 
+    /// The slots held null, whose reads are the renderer's (`held_read`).
+    pub fn held_slots(&self) -> &crate::fx::HashSet<u64> {
+        &self.held_new
+    }
+
     /// The present boundary: adds this present's distinct held slots to the total and clears the set.
     pub fn held_present(&mut self) {
         crate::heldread::end_present(self.held_read_now.len());

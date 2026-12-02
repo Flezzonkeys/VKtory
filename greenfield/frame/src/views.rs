@@ -249,6 +249,17 @@ impl ViewTable {
         &mut self.entries[i]
     }
 
+    /// Asks the CPU for the table entry `slot` names, ahead of its `resolve_ref`.
+    #[inline]
+    pub fn ahead(&self, [tag, i, generation]: [u32; 3]) {
+        if tag == VIEW_TAG && generation >> KIND_SHIFT == 0
+            && let Some(e) = self.entries.get(i as usize)
+        {
+            // SAFETY: an element of the table; a prefetch reads nothing.
+            unsafe { std::arch::x86_64::_mm_prefetch::<{ std::arch::x86_64::_MM_HINT_T0 }>(std::ptr::from_ref(e).cast()) };
+        }
+    }
+
     /// The view a slot's three words name, without cloning payload arrays.
     #[inline]
     pub fn resolve_ref(&self, slot: [u32; 3]) -> ResolvedRef<'_> {

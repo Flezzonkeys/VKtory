@@ -96,6 +96,7 @@ VKB_RTCHECK            path   structure check: builder stages, header changes, b
 VKB_RTCHECK_OPS        debug  <frames>[:<times>]: per-op frames once a structure header is none for two frames (rtcheck.rs)
 VKB_SHADER_STORE       path   shader store folder (default ~/.local/share/victory/shader-store; 0: no recording, no warm-up; shaderstore.rs)
 VKB_SKIP_FILE          debug  pipelines to skip
+VKB_SLOT_THREADS       tune     threads for an Execute's index slots, the renderer among them (default 3, 1 = the renderer alone; live/slotshare.rs)
 VKB_SYNC_OPS           debug  submit and wait per op: the only way to pin a hang
 VKB_TEXTURE_ROOM       ab     texture budget (texture code)
 VKB_GTT_BUDGET_GB      ab     caps the GTT budget the texture line reads (streaming A/B)
