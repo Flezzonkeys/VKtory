@@ -23,8 +23,6 @@ pub(crate) struct InPlace {
     pub(crate) layouts: std::collections::HashMap<vk::Image, (u64, u64, u64, u32, u32)>,
     /// A texcheck readback waiting for its timeline serial (no renderer-thread wait).
     pub(crate) texcheck: crate::texcheck::InPlacePending,
-    /// SRVs of console-linear textures with mips: views naming one level vs several.
-    pub(crate) mip_views: (u64, u64),
 }
 
 impl VulkanBackend {

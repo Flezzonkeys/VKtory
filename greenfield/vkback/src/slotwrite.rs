@@ -485,13 +485,6 @@ impl VulkanBackend {
                     }
                 }
             }
-            if srv && img.mips > 1 {
-                let tex_key = self.tex_key_of(resource);
-                let linear = self.tex.as_mut().and_then(|p| p(&tex_key)).is_some_and(|(i, _)| i.tiling == frame::texture::Tiling::Linear);
-                if linear {
-                    if mips == 1 { self.tex_in_place.mip_views.0 += 1; } else { self.tex_in_place.mip_views.1 += 1; }
-                }
-            }
             let key = ViewKey { image: img.image, ty, fmt: vfmt, mip, mips, layer, layers, min_lod, comps: viewdesc::components(srv, desc, img.depth) };
             if !self.slot_dbg.is_empty()
                 && let Some(d) = self.slot_dbg.get_mut(&index)

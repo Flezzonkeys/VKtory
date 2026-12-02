@@ -59,12 +59,12 @@ pub struct Arena {
     blocks: Vec<Block>,
     /// Images made while batches submitted before them may still run: image -> the renderer serial
     /// when made (`made`, `VulkanBackend::hold_new`).
-    fresh: std::collections::HashMap<vk::Image, u64>,
+    fresh: crate::fx::HashMap<vk::Image, u64>,
     /// Title slot addresses held back by `hold_new`, with the serial the GPU must pass first.
     later: Vec<(u64, u64)>,
     /// The addresses in `later` (`hold_new` inserts, `release` removes): the read path asks whether
     /// one of them is read while the slot is null.
-    held_new: std::collections::HashSet<u64>,
+    held_new: crate::fx::HashSet<u64>,
     /// The held addresses a slot read touched since the last present (`heldread`).
     held_read_now: std::collections::HashSet<u64>,
     /// The thread that makes blocks ahead ([`Maker`]), started at the first block asked for ahead.
